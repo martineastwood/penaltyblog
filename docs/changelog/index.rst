@@ -7,6 +7,13 @@ Version Numbering
 ``penaltyblog`` follows the SemVer versioning guidelines. For more information,
 see `semver.org <http://semver.org/>`_
 
+Unreleased
+^^^^^^^^^^
+
+* **API**
+
+  * Added balanced-books and Jensen–Shannon implied-probability methods.
+
 v1.13.2 (2026-11-23)
 ^^^^^^^^^^^^^^^^^^^^^
 

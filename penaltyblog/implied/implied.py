@@ -3,6 +3,7 @@ This module provides improved functions for calculating implied odds using
 type-safe dataclasses instead of dictionaries.
 """
 
+import math
 from typing import List, Optional, Union
 
 import numpy as np
@@ -114,6 +115,10 @@ def calculate_implied(
         return _odds_ratio(decimal_odds, names)
     elif method == ImpliedMethod.LOGARITHMIC:
         return _logarithmic(decimal_odds, names)
+    elif method == ImpliedMethod.BALANCED_BOOKS:
+        return _balanced_books(decimal_odds, names)
+    elif method == ImpliedMethod.JENSEN_SHANNON:
+        return _jensen_shannon(decimal_odds, names)
     else:
         raise ValueError(f"Unsupported method: {method}")
 
@@ -441,4 +446,140 @@ def _logarithmic(
         margin=margin,
         market_names=market_names,
         method_params={"c": c},
+    )
+
+
+def _devig_inputs(odds: List[float]) -> npt.NDArray[np.float64]:
+    """Validate odds for the balanced-books and Jensen-Shannon models."""
+    odds_arr = np.asarray(odds, dtype=np.float64)
+    if len(odds_arr) < 2 or not np.all(np.isfinite(odds_arr) & (odds_arr > 1)):
+        raise ValueError("At least two finite decimal odds greater than 1 are required")
+    return 1.0 / odds_arr
+
+
+def _balanced_books(
+    odds: List[float], market_names: Optional[List[str]] = None
+) -> ImpliedProbabilities:
+    """Remove margin using the balanced-books model.
+
+    With inverse odds r_i, outsiders contribute (1-z)p_i and insiders z
+    to each winning outcome, so r_i = (1-z)p_i + z. Summing gives
+    z = (sum(r_i)-1)/(n-1), and p_i = (r_i-z)/(1-z).
+    If a longshot has r_i < z, the model implies a negative probability;
+    raise ValueError rather than silently change the model by clipping it.
+
+    Fingleton and Waldron (1999), *Optimal Determination of Bookmakers'
+    Betting Odds: Theory and Tests*, equations 22–23 (zero gross margin),
+    Trinity College Dublin Technical Paper 96/9; compare
+    Shin (1991, 1992, 1993) on insider betting and the implied vignette:
+    https://cran.r-project.org/web/packages/implied/vignettes/introduction.html
+    The returned ``z`` represents an insider share only when it is in [0, 1];
+    underrounds produce a negative z and do not have that interpretation.
+    """
+    inv_odds = _devig_inputs(odds)
+    margin = float(np.sum(inv_odds) - 1)
+    z = margin / (len(inv_odds) - 1)
+    # 1 - r_i = (odds_i - 1) / odds_i avoids cancellation near odds 1.
+    deficits = (np.asarray(odds, dtype=np.float64) - 1) / np.asarray(odds)
+    total_deficit = math.fsum(deficits)
+    probabilities = (total_deficit - (len(odds) - 1) * deficits) / total_deficit
+    if np.any(probabilities < 0):
+        raise ValueError("Balanced-books model produces a negative probability")
+    return ImpliedProbabilities(
+        probabilities=probabilities.tolist(),
+        method=ImpliedMethod.BALANCED_BOOKS,
+        margin=margin,
+        market_names=market_names,
+        method_params={"z": z},
+    )
+
+
+def _jensen_shannon(
+    odds: List[float], market_names: Optional[List[str]] = None
+) -> ImpliedProbabilities:
+    """Remove margin using equal Jensen-Shannon distances for each outcome.
+
+    For inverse odds r and fair probability p, let m=(p+r)/2. The binary
+    divergence is J=½ KL(p||m)+½ KL(r||m), using both Bernoulli outcomes.
+    Solve for a common J and probabilities summing to one. The returned
+    ``distance`` is sqrt(J), using natural logarithms. For an underround,
+    probabilities are increased rather than decreased. If an outcome reaches
+    a boundary before a common distance can normalize the market, raise
+    ValueError: no solution exists on the selected branches.
+
+    Lin (1991), "Divergence measures based on the Shannon entropy", IEEE
+    Transactions on Information Theory 37(1), 145-151. The betting method is
+    attributed to Christopher D. Long in the implied vignette:
+    https://cran.r-project.org/web/packages/implied/vignettes/introduction.html
+    We use the standard binary KL formula (the vignette's printed formula
+    contains a typo).
+    """
+    inv_odds = _devig_inputs(odds)
+    margin = math.fsum(inv_odds) - 1
+    if margin == 0:
+        probabilities = inv_odds.tolist()
+        distance = 0.0
+    else:
+
+        def divergence(p: float, r: float) -> float:
+            # The even series avoids cancellation in the KL terms when p ≈ r.
+            def phi(x: float) -> float:
+                x = min(abs(x), 1.0)
+                if x < 0.01:
+                    x2 = x * x
+                    return x2 * (1 + x2 * (1 / 6 + x2 * (1 / 15 + x2 / 28)))
+                if x == 1:
+                    return 2 * math.log(2)
+                return (1 + x) * math.log1p(x) + (1 - x) * math.log1p(-x)
+
+            m = (p + r) / 2
+            delta = abs(p - r) / 2
+            return 0.5 * (m * phi(delta / m) + (1 - m) * phi(delta / (1 - m)))
+
+        boundary = 0.0 if margin > 0 else 1.0
+        limit = min(math.sqrt(divergence(boundary, float(r))) for r in inv_odds)
+        tiny = np.nextafter(0.0, 1.0)
+
+        def probabilities_at(distance: float) -> List[float]:
+            if distance == 0:
+                return inv_odds.tolist()
+            result = []
+            for r in inv_odds:
+                r = float(r)
+                if distance >= math.sqrt(divergence(boundary, r)):
+                    result.append(boundary)
+                else:
+                    lo, hi = sorted((boundary, r))
+                    result.append(
+                        float(
+                            optimize.brentq(
+                                lambda p: math.sqrt(divergence(p, r)) - distance,
+                                lo,
+                                hi,
+                                xtol=tiny,
+                                rtol=1e-14,
+                            )
+                        )
+                    )
+            return result
+
+        def error(distance: float) -> float:
+            return math.fsum(probabilities_at(distance)) - 1
+
+        endpoint = error(limit)
+        if abs(endpoint) <= 1e-12:
+            distance = limit
+        elif endpoint * margin > 0:
+            raise ValueError(
+                "Jensen-Shannon model has no solution before a probability reaches a boundary"
+            )
+        else:
+            distance = float(optimize.brentq(error, 0.0, limit, xtol=tiny, rtol=1e-14))
+        probabilities = probabilities_at(distance)
+    return ImpliedProbabilities(
+        probabilities=probabilities,
+        method=ImpliedMethod.JENSEN_SHANNON,
+        margin=margin,
+        market_names=market_names,
+        method_params={"distance": distance},
     )
