@@ -454,35 +454,59 @@ def _devig_inputs(odds: List[float]) -> npt.NDArray[np.float64]:
     odds_arr = np.asarray(odds, dtype=np.float64)
     if len(odds_arr) < 2 or not np.all(np.isfinite(odds_arr) & (odds_arr > 1)):
         raise ValueError("At least two finite decimal odds greater than 1 are required")
-    return 1.0 / odds_arr
+    return odds_arr
 
 
 def _balanced_books(
     odds: List[float], market_names: Optional[List[str]] = None
 ) -> ImpliedProbabilities:
-    """Remove margin using the balanced-books model.
-
-    With inverse odds r_i, outsiders contribute (1-z)p_i and insiders z
-    to each winning outcome, so r_i = (1-z)p_i + z. Summing gives
-    z = (sum(r_i)-1)/(n-1), and p_i = (r_i-z)/(1-z).
-    If a longshot has r_i < z, the model implies a negative probability;
-    raise ValueError rather than silently change the model by clipping it.
-
-    Fingleton and Waldron (1999), *Optimal Determination of Bookmakers'
-    Betting Odds: Theory and Tests*, equations 22–23 (zero gross margin),
-    Trinity College Dublin Technical Paper 96/9; compare
-    Shin (1991, 1992, 1993) on insider betting and the implied vignette:
-    https://cran.r-project.org/web/packages/implied/vignettes/introduction.html
-    The returned ``z`` represents an insider share only when it is in [0, 1];
-    underrounds produce a negative z and do not have that interpretation.
     """
-    inv_odds = _devig_inputs(odds)
+    Balanced-books method for overround removal.
+
+    With inverse odds r_i, the model assumes r_i = (1 - z) p_i + z for every
+    outcome, so the margin is spread as an equal flat amount across outcomes.
+    Summing gives z = (sum(r_i) - 1) / (n - 1) and p_i = (r_i - z) / (1 - z).
+    An outcome with r_i < z would get a negative probability, so a ValueError
+    is raised rather than clipping it. Underrounds give a negative z and
+    increase the implied probabilities.
+
+    Parameters
+    ----------
+    odds : List[float]
+        List of decimal odds for each outcome
+    market_names : List[str], optional
+        Names for each market outcome
+
+    Returns
+    -------
+    ImpliedProbabilities
+        Object containing the calculated probabilities, method metadata,
+        and the parameter 'z' in method_params. 'z' can be read as the
+        insider share only when it is non-negative.
+
+    Raises
+    ------
+    ValueError
+        If any outcome would get a negative probability.
+
+    References
+    ----------
+    Fingleton, J. and Waldron, P. (1999). Optimal Determination of
+    Bookmakers' Betting Odds: Theory and Tests. Trinity College Dublin
+    Technical Paper 96/9, equations 22-23 with zero gross margin. See also
+    Shin (1991, 1992, 1993) on insider betting.
+
+    https://cran.r-project.org/web/packages/implied/vignettes/introduction.html
+    """
+    odds_arr = _devig_inputs(odds)
+    n = len(odds_arr)
+    inv_odds = 1.0 / odds_arr
     margin = float(np.sum(inv_odds) - 1)
-    z = margin / (len(inv_odds) - 1)
+    z = margin / (n - 1)
     # 1 - r_i = (odds_i - 1) / odds_i avoids cancellation near odds 1.
-    deficits = (np.asarray(odds, dtype=np.float64) - 1) / np.asarray(odds)
-    total_deficit = math.fsum(deficits)
-    probabilities = (total_deficit - (len(odds) - 1) * deficits) / total_deficit
+    deficits = (odds_arr - 1) / odds_arr
+    total_deficit = np.sum(deficits)
+    probabilities = (total_deficit - (n - 1) * deficits) / total_deficit
     if np.any(probabilities < 0):
         raise ValueError("Balanced-books model produces a negative probability")
     return ImpliedProbabilities(
@@ -494,50 +518,75 @@ def _balanced_books(
     )
 
 
+def _js_phi(x: float) -> float:
+    """Return (1 + x) log(1 + x) + (1 - x) log(1 - x) for 0 <= |x| <= 1."""
+    x = min(abs(x), 1.0)
+    # The even series avoids cancellation in the KL terms when x is small.
+    if x < 0.01:
+        x2 = x * x
+        return x2 * (1 + x2 * (1 / 6 + x2 * (1 / 15 + x2 / 28)))
+    if x == 1:
+        return 2 * math.log(2)
+    return (1 + x) * math.log1p(x) + (1 - x) * math.log1p(-x)
+
+
+def _js_divergence(p: float, r: float) -> float:
+    """Binary Jensen-Shannon divergence between Bernoulli(p) and Bernoulli(r)."""
+    m = (p + r) / 2
+    delta = abs(p - r) / 2
+    return 0.5 * (m * _js_phi(delta / m) + (1 - m) * _js_phi(delta / (1 - m)))
+
+
 def _jensen_shannon(
     odds: List[float], market_names: Optional[List[str]] = None
 ) -> ImpliedProbabilities:
-    """Remove margin using equal Jensen-Shannon distances for each outcome.
-
-    For inverse odds r and fair probability p, let m=(p+r)/2. The binary
-    divergence is J=½ KL(p||m)+½ KL(r||m), using both Bernoulli outcomes.
-    Solve for a common J and probabilities summing to one. The returned
-    ``distance`` is sqrt(J), using natural logarithms. For an underround,
-    probabilities are increased rather than decreased. If an outcome reaches
-    a boundary before a common distance can normalize the market, raise
-    ValueError: no solution exists on the selected branches.
-
-    Lin (1991), "Divergence measures based on the Shannon entropy", IEEE
-    Transactions on Information Theory 37(1), 145-151. The betting method is
-    attributed to Christopher D. Long in the implied vignette:
-    https://cran.r-project.org/web/packages/implied/vignettes/introduction.html
-    We use the standard binary KL formula (the vignette's printed formula
-    contains a typo).
     """
-    inv_odds = _devig_inputs(odds)
+    Jensen-Shannon method for overround removal.
+
+    Each outcome is treated as a yes/no event. For inverse odds r and fair
+    probability p, let m = (p + r) / 2; the binary divergence is
+    J = 0.5 KL(p || m) + 0.5 KL(r || m). The method finds the probabilities
+    that sum to 1 while all sitting at the same distance sqrt(J) from their
+    inverse odds. Underrounds increase the implied probabilities.
+
+    Parameters
+    ----------
+    odds : List[float]
+        List of decimal odds for each outcome
+    market_names : List[str], optional
+        Names for each market outcome
+
+    Returns
+    -------
+    ImpliedProbabilities
+        Object containing the calculated probabilities, method metadata,
+        and the common Jensen-Shannon distance sqrt(J) (natural logarithms)
+        as 'distance' in method_params
+
+    Raises
+    ------
+    ValueError
+        If an outcome reaches 0 or 1 before a common distance can make the
+        probabilities sum to 1.
+
+    References
+    ----------
+    Lin, J. (1991). Divergence measures based on the Shannon entropy. IEEE
+    Transactions on Information Theory 37(1), 145-151.
+
+    The betting method is attributed to Christopher D. Long in the implied
+    vignette:
+    https://cran.r-project.org/web/packages/implied/vignettes/introduction.html
+    """
+    inv_odds = 1.0 / _devig_inputs(odds)
     margin = math.fsum(inv_odds) - 1
+    # Exact zero is deliberate: np.isclose would skip normalising margins below 1e-8.
     if margin == 0:
         probabilities = inv_odds.tolist()
         distance = 0.0
     else:
-
-        def divergence(p: float, r: float) -> float:
-            # The even series avoids cancellation in the KL terms when p ≈ r.
-            def phi(x: float) -> float:
-                x = min(abs(x), 1.0)
-                if x < 0.01:
-                    x2 = x * x
-                    return x2 * (1 + x2 * (1 / 6 + x2 * (1 / 15 + x2 / 28)))
-                if x == 1:
-                    return 2 * math.log(2)
-                return (1 + x) * math.log1p(x) + (1 - x) * math.log1p(-x)
-
-            m = (p + r) / 2
-            delta = abs(p - r) / 2
-            return 0.5 * (m * phi(delta / m) + (1 - m) * phi(delta / (1 - m)))
-
         boundary = 0.0 if margin > 0 else 1.0
-        limit = min(math.sqrt(divergence(boundary, float(r))) for r in inv_odds)
+        limit = min(math.sqrt(_js_divergence(boundary, float(r))) for r in inv_odds)
         tiny = np.nextafter(0.0, 1.0)
 
         def probabilities_at(distance: float) -> List[float]:
@@ -546,14 +595,14 @@ def _jensen_shannon(
             result = []
             for r in inv_odds:
                 r = float(r)
-                if distance >= math.sqrt(divergence(boundary, r)):
+                if distance >= math.sqrt(_js_divergence(boundary, r)):
                     result.append(boundary)
                 else:
                     lo, hi = sorted((boundary, r))
                     result.append(
                         float(
                             optimize.brentq(
-                                lambda p: math.sqrt(divergence(p, r)) - distance,
+                                lambda p: math.sqrt(_js_divergence(p, r)) - distance,
                                 lo,
                                 hi,
                                 xtol=tiny,
