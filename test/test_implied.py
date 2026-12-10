@@ -333,3 +333,123 @@ class TestMethodParameters:
         assert "c" in result.method_params
         assert isinstance(result.method_params["c"], float)
         assert result.method_params["c"] > 0  # Should be positive
+
+
+class TestBalancedBooksAndJensenShannon:
+    """Checks against the published implied vignette and model properties."""
+
+    @pytest.mark.parametrize(
+        "method, expected, parameter, parameter_value",
+        [
+            ("balanced_books", [0.2299380, 0.2624575, 0.5076046], "z", 0.01059301),
+            (
+                "jensen_shannon",
+                [0.2315189, 0.2634117, 0.5050694],
+                "distance",
+                0.005485371,
+            ),
+        ],
+    )
+    def test_published_example(self, method, expected, parameter, parameter_value):
+        # https://cran.r-project.org/web/packages/implied/vignettes/introduction.html
+        odds = [4.20, 3.70, 1.95]
+        result = calculate_implied(
+            odds, method=method, market_names=["Home", "Draw", "Away"]
+        )
+        assert result.probabilities == pytest.approx(expected, abs=0.0005)
+        assert result.method_params[parameter] == pytest.approx(
+            parameter_value, abs=1e-5
+        )
+        assert result.market_names == ["Home", "Draw", "Away"]
+        assert sum(result.probabilities) == pytest.approx(1, abs=1e-9)
+
+    @pytest.mark.parametrize("method", ["balanced_books", "jensen_shannon"])
+    @pytest.mark.parametrize("odds", [[2.0, 2.0], [2.0, 4.0, 4.0]])
+    def test_no_margin(self, method, odds):
+        result = calculate_implied(odds, method=method)
+        assert result.probabilities == pytest.approx([1 / o for o in odds])
+        assert list(result.method_params.values()) == pytest.approx([0])
+
+    @pytest.mark.parametrize("method", ["balanced_books", "jensen_shannon"])
+    @pytest.mark.parametrize("odds", [[1.8, 2.1], [4.2, 3.7, 1.95], [2.2, 2.2]])
+    def test_market_properties(self, method, odds):
+        result = calculate_implied(odds, method=method)
+        assert sum(result.probabilities) == pytest.approx(1, abs=1e-9)
+        assert all(0 <= p <= 1 for p in result.probabilities)
+        assert result.margin == pytest.approx(sum(1 / o for o in odds) - 1)
+
+    def test_balanced_books_z_and_longshot(self):
+        odds = [4.2, 3.7, 1.95]
+        result = calculate_implied(odds, method=ImpliedMethod.BALANCED_BOOKS)
+        assert result.method_params["z"] == pytest.approx(
+            (sum(1 / o for o in odds) - 1) / 2
+        )
+        with pytest.raises(ValueError, match="negative probability"):
+            calculate_implied([1.1, 2.0, 100.0], method="balanced_books")
+
+    @pytest.mark.parametrize("method", ["balanced_books", "jensen_shannon"])
+    @pytest.mark.parametrize("odds", [[2.0], [1.0, 2.0], [2.0, float("inf")]])
+    def test_invalid_odds(self, method, odds):
+        with pytest.raises(ValueError, match="finite decimal odds"):
+            calculate_implied(odds, method=method)
+
+    def test_jensen_shannon_boundary(self):
+        with pytest.raises(ValueError, match="no solution"):
+            calculate_implied([1.1, 1.2, 10000.0], method="jensen_shannon")
+
+    @pytest.mark.parametrize("odds", [[4.2, 3.7, 1.95], [2.4, 3.2, 5.0]])
+    def test_equal_jensen_shannon_distances(self, odds):
+        result = calculate_implied(odds, method=ImpliedMethod.JENSEN_SHANNON)
+        distances = []
+        for p, odd in zip(result.probabilities, odds):
+            r = 1 / odd
+            m = (p + r) / 2
+            kl_p = p * np.log(p / m) + (1 - p) * np.log((1 - p) / (1 - m))
+            kl_r = r * np.log(r / m) + (1 - r) * np.log((1 - r) / (1 - m))
+            distances.append(np.sqrt((kl_p + kl_r) / 2))
+        assert distances == pytest.approx(
+            [result.method_params["distance"]] * len(odds), abs=1e-9
+        )
+        assert sum(result.probabilities) == pytest.approx(1, abs=1e-9)
+
+    @pytest.mark.parametrize(
+        "odds",
+        [
+            [2.0, 1.9999999800000003],
+            [2.0, 2.00000002],
+            [2.0, 1.999999999999],
+            [2.0, 2.000000000001],
+        ],
+    )
+    def test_jensen_shannon_small_margin(self, odds):
+        result = calculate_implied(odds, method="jensen_shannon")
+        assert sum(result.probabilities) == pytest.approx(1, abs=1e-12, rel=0)
+        assert result.method_params["distance"] > 0
+        assert result.probabilities == pytest.approx([0.5, 0.5], abs=2e-8)
+
+    @pytest.mark.parametrize(
+        "odds, expected",
+        [
+            ([4.2, 3.7, 1.95], [0.2315189, 0.2634117, 0.5050694]),
+            ([2.45, 3.7, 2.9], [0.4000505, 0.2629589, 0.3369906]),
+            ([2.05, 3.2, 3.8], [0.4650456, 0.2915675, 0.2433869]),
+        ],
+    )
+    def test_jensen_shannon_vignette_approximation(self, odds, expected):
+        # abs=4e-5 covers the vignette solver's tolerance.
+        result = calculate_implied(odds, method="jensen_shannon")
+        assert result.probabilities == pytest.approx(expected, abs=4e-5, rel=0)
+
+    @pytest.mark.parametrize(
+        "odds, expected, z",
+        [
+            ([4.2, 3.7, 1.95], [0.2299380, 0.2624575, 0.5076046], 0.01059301),
+            ([2.45, 3.7, 2.9], [0.4011989, 0.2616832, 0.3371179], 0.01163056),
+            ([2.05, 3.2, 3.8], [0.4710196, 0.2899698, 0.2390106], 0.03173139),
+        ],
+    )
+    def test_balanced_books_vignette(self, odds, expected, z):
+        # Fingleton & Waldron equations 22–23, and the published vignette.
+        result = calculate_implied(odds, method="balanced_books")
+        assert result.probabilities == pytest.approx(expected, abs=1e-7, rel=0)
+        assert result.method_params["z"] == pytest.approx(z, abs=1e-8, rel=0)
