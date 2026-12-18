@@ -14,6 +14,10 @@ Unreleased
 
   * Added balanced-books and Jensen–Shannon implied-probability methods.
 
+* **Testing**
+
+  * CI now tests Python 3.14, and Python 3.15 as an allowed-to-fail job.
+
 v1.13.2 (2026-11-23)
 ^^^^^^^^^^^^^^^^^^^^^
 
