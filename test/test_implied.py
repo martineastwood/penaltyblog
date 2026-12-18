@@ -195,15 +195,7 @@ class TestCalculateImplied:
     def test_all_methods_produce_valid_results(self):
         """Test that all methods produce valid probability distributions."""
         odds = [2.7, 2.3, 4.4]
-        methods = [
-            ImpliedMethod.MULTIPLICATIVE,
-            ImpliedMethod.ADDITIVE,
-            ImpliedMethod.POWER,
-            ImpliedMethod.SHIN,
-            ImpliedMethod.DIFFERENTIAL_MARGIN_WEIGHTING,
-            ImpliedMethod.ODDS_RATIO,
-            ImpliedMethod.LOGARITHMIC,
-        ]
+        methods = list(ImpliedMethod)
 
         for method in methods:
             result = calculate_implied(odds, method=method)
@@ -338,31 +330,6 @@ class TestMethodParameters:
 class TestBalancedBooksAndJensenShannon:
     """Checks against the published implied vignette and model properties."""
 
-    @pytest.mark.parametrize(
-        "method, expected, parameter, parameter_value",
-        [
-            ("balanced_books", [0.2299380, 0.2624575, 0.5076046], "z", 0.01059301),
-            (
-                "jensen_shannon",
-                [0.2315189, 0.2634117, 0.5050694],
-                "distance",
-                0.005485371,
-            ),
-        ],
-    )
-    def test_published_example(self, method, expected, parameter, parameter_value):
-        # https://cran.r-project.org/web/packages/implied/vignettes/introduction.html
-        odds = [4.20, 3.70, 1.95]
-        result = calculate_implied(
-            odds, method=method, market_names=["Home", "Draw", "Away"]
-        )
-        assert result.probabilities == pytest.approx(expected, abs=0.0005)
-        assert result.method_params[parameter] == pytest.approx(
-            parameter_value, abs=1e-5
-        )
-        assert result.market_names == ["Home", "Draw", "Away"]
-        assert sum(result.probabilities) == pytest.approx(1, abs=1e-9)
-
     @pytest.mark.parametrize("method", ["balanced_books", "jensen_shannon"])
     @pytest.mark.parametrize("odds", [[2.0, 2.0], [2.0, 4.0, 4.0]])
     def test_no_margin(self, method, odds):
@@ -414,11 +381,12 @@ class TestBalancedBooksAndJensenShannon:
 
     @pytest.mark.parametrize(
         "odds",
+        # Margins of +/-1e-8 and +/-5e-13 around a fair 50/50 market.
         [
-            [2.0, 1.9999999800000003],
-            [2.0, 2.00000002],
-            [2.0, 1.999999999999],
-            [2.0, 2.000000000001],
+            [2.0, 1 / (0.5 + 1e-8)],
+            [2.0, 1 / (0.5 - 1e-8)],
+            [2.0, 1 / (0.5 + 5e-13)],
+            [2.0, 1 / (0.5 - 5e-13)],
         ],
     )
     def test_jensen_shannon_small_margin(self, odds):

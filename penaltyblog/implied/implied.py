@@ -579,7 +579,7 @@ def _jensen_shannon(
     https://cran.r-project.org/web/packages/implied/vignettes/introduction.html
     """
     inv_odds = 1.0 / _devig_inputs(odds)
-    margin = math.fsum(inv_odds) - 1
+    margin = float(np.sum(inv_odds) - 1)
     # Exact zero is deliberate: np.isclose would skip normalising margins below 1e-8.
     if margin == 0:
         probabilities = inv_odds.tolist()
