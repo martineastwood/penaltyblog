@@ -7,8 +7,8 @@ Version Numbering
 ``penaltyblog`` follows the SemVer versioning guidelines. For more information,
 see `semver.org <http://semver.org/>`_
 
-Unreleased
-^^^^^^^^^^
+v1.14.0 (2026-12-18)
+^^^^^^^^^^^^^^^^^^^^^
 
 * **API**
 
