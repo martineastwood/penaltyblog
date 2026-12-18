@@ -114,6 +114,18 @@ The method parameter accepts a string or an ``ImpliedMethod`` enum member. Each 
 - ``DIFFERENTIAL_MARGIN_WEIGHTING``
 - ``ODDS_RATIO``
 - ``LOGARITHMIC``
+- ``BALANCED_BOOKS`` (``"balanced_books"``): returns ``z``, interpretable as an insider share when nonnegative;
+  underrounds give negative ``z``;
+  raises ``ValueError`` if a longshot would have negative probability.
+  Because the margin is spread as an equal flat amount across outcomes, it
+  suits markets with few outcomes (1X2, over/under, BTTS, handicaps) and
+  usually fails on correct score or other markets with many long-priced outcomes.
+- ``JENSEN_SHANNON`` (``"jensen_shannon"``): fits a common Jensen–Shannon
+  distance, returned as ``distance``. Raises ``ValueError`` if a common
+  distance cannot normalize the market before an outcome reaches a boundary.
+
+Both methods support underrounds by increasing the implied probabilities. They
+require at least two finite decimal odds greater than one.
 
 Odds Formats
 ------------
