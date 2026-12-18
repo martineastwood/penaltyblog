@@ -16,7 +16,8 @@ Unreleased
 
 * **Testing**
 
-  * CI now tests Python 3.14, and Python 3.15 as an allowed-to-fail job.
+  * Added Python 3.14 and 3.15 to the supported versions and the CI test
+    matrix (3.15 is allowed to fail in CI for now).
 
 v1.13.2 (2026-11-23)
 ^^^^^^^^^^^^^^^^^^^^^
